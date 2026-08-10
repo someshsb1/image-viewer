@@ -170,32 +170,37 @@ function updateReadout(point) {
 }
 
 async function loadImage(file) {
-  const ext = file.name.split(".").pop().toLowerCase();
+  return loadImageBlob(file, file.name, file.size);
+}
+
+async function loadImageBlob(blob, name, size = 0) {
+  const ext = name.split(".").pop().toLowerCase();
+  const url = URL.createObjectURL(blob);
   try {
-    const url = URL.createObjectURL(file);
-    const bitmap = await decodeImage(file, url);
-    URL.revokeObjectURL(url);
+    const bitmap = await decodeImage(blob, url, name);
     state.image = bitmap;
-    state.imageName = file.name;
+    state.imageName = name;
     const { width, height } = imageSize();
     imageMeta.classList.remove("empty");
-    imageMeta.textContent = `${file.name}\n${width} x ${height}px, ${formatBytes(file.size)}`;
-    logStatus(`Loaded image ${file.name}`);
+    imageMeta.textContent = `${name}\n${width} x ${height}px, ${formatBytes(size)}`;
+    logStatus(`Loaded image ${name}`);
     resetViewport();
   } catch (error) {
     const details = ext === "jp2" || ext === "j2k" || ext === "tif" || ext === "tiff"
       ? "This browser does not expose a native decoder for that file. Convert to PNG/WebP or run this app with a browser build that supports the format."
       : error.message;
-    logStatus(`${file.name} could not be decoded. ${details}`, "error");
+    logStatus(`${name} could not be decoded. ${details}`, "error");
+  } finally {
+    URL.revokeObjectURL(url);
   }
 }
 
-async function decodeImage(file, url) {
+async function decodeImage(blob, url, name) {
   if ("ImageDecoder" in window) {
     try {
       const decoder = new ImageDecoder({
-        data: await file.arrayBuffer(),
-        type: file.type || mimeFromName(file.name),
+        data: await blob.arrayBuffer(),
+        type: blob.type || mimeFromName(name),
       });
       const { image } = await decoder.decode();
       return image;
@@ -205,7 +210,7 @@ async function decodeImage(file, url) {
   }
 
   try {
-    return await createImageBitmap(file);
+    return await createImageBitmap(blob);
   } catch {
     const image = new Image();
     image.decoding = "async";
@@ -225,13 +230,20 @@ function mimeFromName(name) {
 }
 
 async function loadOverlays(files) {
-  const loaded = [];
+  const entries = [];
   for (const file of files) {
+    entries.push({ name: file.name, text: await file.text() });
+  }
+  loadOverlayEntries(entries);
+}
+
+function loadOverlayEntries(entries) {
+  const loaded = [];
+  for (const entry of entries) {
     try {
-      const text = await file.text();
-      loaded.push(parseOverlay(file.name, text));
+      loaded.push(parseOverlay(entry.name, entry.text));
     } catch (error) {
-      logStatus(`${file.name} overlay failed: ${error.message}`, "error");
+      logStatus(`${entry.name} overlay failed: ${error.message}`, "error");
     }
   }
   state.overlays.push(...loaded);
@@ -240,6 +252,38 @@ async function loadOverlays(files) {
   }
   renderOverlayList();
   draw();
+}
+
+async function loadStartupInputs() {
+  const params = new URLSearchParams(window.location.search);
+  const imageUrl = params.get("imageUrl");
+  const imageName = params.get("imageName") || filenameFromUrl(imageUrl) || "startup-image";
+  if (imageUrl) {
+    try {
+      const response = await fetch(imageUrl);
+      if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+      const blob = await response.blob();
+      await loadImageBlob(blob, imageName, blob.size);
+    } catch (error) {
+      logStatus(`Startup image failed: ${error.message}`, "error");
+    }
+  }
+
+  const overlayUrls = params.getAll("overlayUrl");
+  const overlayNames = params.getAll("overlayName");
+  const entries = [];
+  for (let index = 0; index < overlayUrls.length; index += 1) {
+    const url = overlayUrls[index];
+    const name = overlayNames[index] || filenameFromUrl(url) || `overlay-${index + 1}`;
+    try {
+      const response = await fetch(url);
+      if (!response.ok) throw new Error(`${response.status} ${response.statusText}`);
+      entries.push({ name, text: await response.text() });
+    } catch (error) {
+      logStatus(`${name} startup overlay failed: ${error.message}`, "error");
+    }
+  }
+  if (entries.length) loadOverlayEntries(entries);
 }
 
 function parseOverlay(name, text) {
@@ -428,6 +472,12 @@ function formatBytes(bytes) {
   return `${(bytes / 1024 ** index).toFixed(index ? 1 : 0)} ${units[index]}`;
 }
 
+function filenameFromUrl(url) {
+  if (!url) return "";
+  const path = new URL(url, window.location.href).pathname;
+  return decodeURIComponent(path.split("/").filter(Boolean).pop() || "");
+}
+
 imageInput.addEventListener("change", (event) => {
   const [file] = event.target.files;
   if (file) loadImage(file);
@@ -503,3 +553,4 @@ canvas.addEventListener(
 window.addEventListener("resize", resizeCanvas);
 resizeCanvas();
 renderOverlayList();
+loadStartupInputs();
