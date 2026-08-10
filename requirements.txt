@@ -1,0 +1,2 @@
+# No third-party Python packages are required.
+# The viewer is a static app served by Python's standard library.
